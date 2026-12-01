@@ -1,7 +1,7 @@
 # 微信流（WeChatBridge）产品能力文档
 
 > 基于 main 分支当前代码整理
-> 平台：macOS 14 及以上
+> 平台：macOS 13 及以上
 > 文档日期：2026-09-20
 
 ## 1. 产品定义
@@ -206,7 +206,7 @@
 
 ## 10. 已知限制
 
-1. 仅支持 macOS 14 及以上。
+1. 仅支持 macOS 13（Ventura）及以上。
 2. 微信分享菜单入口数量在构建时固定，不能为每个已安装应用动态生成。
 3. 任意应用扩展通过“发送到自定义”解决。
 4. 自动粘贴依赖辅助功能权限、目标 App 可激活性和窗口焦点。
@@ -219,18 +219,18 @@
 
 | 能力 | 主要实现 |
 |---|---|
-| 十二个分享入口 | `Scripts/share-slots.sh` |
-| Share Extension 接入 | `Sources/WeChatBridgeShare/ShareViewController.swift` |
-| 附件复制与命名 | `Sources/WeChatBridgeShare/AttachmentImporter.swift` |
-| 目标应用定义 | `Sources/WeChatBridgeCore/ShareAction.swift` |
-| 自定义目标 | `Sources/WeChatBridgeCore/ForwardTarget.swift` |
-| 激活和自动粘贴 | `Sources/WeChatBridgeApp/AutoPaste.swift` |
-| 转发执行与兜底 | `Sources/WeChatBridgeApp/ActionRunner.swift` |
-| 场景匹配与快捷键 | `Sources/WeChatBridgeCore/Scene.swift`、`Sources/WeChatBridgeApp/SceneShortcutController.swift` |
-| 技能模型与安装 | `Sources/WeChatBridgeCore/AgentID.swift`、`Sources/WeChatBridgeApp/SkillLibrary.swift` |
-| 技能页面 | `Sources/WeChatBridgeApp/Views/Settings/SkillsPane.swift` |
-| Obsidian 投递 | `Sources/WeChatBridgeApp/KnowledgeDelivery.swift`、`Sources/WeChatBridgeCore/ObsidianNote.swift` |
-| 批次状态 | `Sources/WeChatBridgeCore/BatchState.swift` |
-| 共享目录 | `Sources/WeChatBridgeCore/Inbox.swift` |
-| App 打包和签名 | `Scripts/make-app.sh` |
-| 发布和公证 | `Scripts/release.sh` |
+| 十二个分享入口 | `macos/Scripts/share-slots.sh` |
+| Share Extension 接入 | `macos/Sources/WeChatBridgeShare/ShareViewController.swift` |
+| 附件复制与命名 | `macos/Sources/WeChatBridgeShare/AttachmentImporter.swift` |
+| 目标应用定义 | `macos/Sources/WeChatBridgeCore/ShareAction.swift` |
+| 自定义目标 | `macos/Sources/WeChatBridgeCore/ForwardTarget.swift` |
+| 激活和自动粘贴 | `macos/Sources/WeChatBridgeApp/AutoPaste.swift` |
+| 转发执行与兜底 | `macos/Sources/WeChatBridgeApp/ActionRunner.swift` |
+| 场景匹配与快捷键 | `macos/Sources/WeChatBridgeCore/Scene.swift`、`macos/Sources/WeChatBridgeApp/SceneShortcutController.swift` |
+| 技能模型与安装 | `macos/Sources/WeChatBridgeCore/AgentID.swift`、`macos/Sources/WeChatBridgeApp/SkillLibrary.swift` |
+| 技能页面 | `macos/Sources/WeChatBridgeApp/Views/Settings/SkillsPane.swift` |
+| Obsidian 投递 | `macos/Sources/WeChatBridgeApp/KnowledgeDelivery.swift`、`macos/Sources/WeChatBridgeCore/ObsidianNote.swift` |
+| 批次状态 | `macos/Sources/WeChatBridgeCore/BatchState.swift` |
+| 共享目录 | `macos/Sources/WeChatBridgeCore/Inbox.swift` |
+| App 打包和签名 | `macos/Scripts/make-app.sh` |
+| 发布和公证 | `macos/Scripts/release.sh` |
