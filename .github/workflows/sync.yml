@@ -6,9 +6,9 @@ name: Scheduled Fork Sync
 #
 # 凭据：本仓库含 .github/workflows/* ，而 GITHUB_TOKEN 被 GitHub 禁止写这类文件
 # （报错：refusing to allow a GitHub App to create or update workflow ... without `workflows` permission），
-# 所以必须用下面两种凭据之一，二选一即可：
-#   A) secrets.SYNC_PAT          —— 细粒度 PAT，Contents: RW + Workflows: RW（推荐）
-#   B) secrets.SYNC_DEPLOY_KEY   —— 有写权限的 deploy key 私钥（不过期）
+# 所以必须用下面两种凭据之一，二选一即可（脚本按 SYNC_PAT → SYNC_DEPLOY_KEY 顺序自动选）：
+#   A) secrets.SYNC_DEPLOY_KEY   —— 有写权限的 deploy key 私钥（当前采用，不过期）
+#   B) secrets.SYNC_PAT          —— 细粒度 PAT，Contents: RW + Workflows: RW（有有效期）
 
 on:
   schedule:
@@ -45,7 +45,13 @@ jobs:
             mkdir -p ~/.ssh && chmod 700 ~/.ssh
             printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/id_ed25519
             chmod 600 ~/.ssh/id_ed25519
-            ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null
+            # 写死 GitHub 主机公钥（指纹已核对为官方公布值），不用 ssh-keyscan 免遭中间人
+            cat > ~/.ssh/known_hosts <<'KNOWN_HOSTS'
+          github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
+          github.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCj7ndNxQowgcQnjshcLrqPEiiphnt+VTTvDP6mHBL9j1aNUkY4Ue1gvwnGLVlOhGeYrnZaMgRK6+PKCUXaDbC7qtbW8gIkhL7aGCsOr/C56SJMy/BCZfxd1nWzAOxSDPgVsmerOBYfNqltV9/hWCqBywINIR+5dIg6JTJ72pcEpEjcYgXkE2YEFXV1JHnsKgbLWNlhScqb2UmyRkQyytRLtL+38TGxkxCflmO+5Z8CSSNY7GidjMIZ7Q4zMjA2n1nGrlTDkzwDCsw+wqFPGQA179cnfGWOWRVruj16z6XyvxvjJwbz0wQZ75XK5tKSb7FNyeIEs4TT4jk+S4dhPeAUC5y+bDYirYgM4GC7uEnztnZyaVWQ7B381AK4Qdrwt51ZqExKbQpTUNn+EjqoTwvqNj4kqx5QUCI0ThS/YkOxJCXmPUWZbhjpCg56i+2aB6CmK2JGhn57K5mj0MNdBXA4/WnwH6XoPWJzK5Nyu2zB3nAZp+S5hpQs+p1vN1/wsjk=
+          KNOWN_HOSTS
+            chmod 600 ~/.ssh/known_hosts
+            export GIT_SSH_COMMAND="ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
             # deploy key 只对它所属的仓库有效，上游走匿名 HTTPS 读（公共仓库无需凭据）
             UP_URL="https://github.com/${UPSTREAM_REPO}.git"
             FORK_URL="git@github.com:${FORK_REPO}.git"
