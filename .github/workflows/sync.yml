@@ -1,27 +1,155 @@
 name: Scheduled Fork Sync
 
+# 把上游 freestylefly/WeChatBridge 镜像到本 fork：
+#   - main：合并跟随上游（保留 fork 自己的 .github/workflows/sync.yml）
+#   - 其余分支 / 全部标签：强制对齐上游，上游删掉的分支这里也删
+#
+# 凭据：本仓库含 .github/workflows/* ，而 GITHUB_TOKEN 被 GitHub 禁止写这类文件
+# （报错：refusing to allow a GitHub App to create or update workflow ... without `workflows` permission），
+# 所以必须用下面两种凭据之一，二选一即可：
+#   A) secrets.SYNC_PAT          —— 细粒度 PAT，Contents: RW + Workflows: RW（推荐）
+#   B) secrets.SYNC_DEPLOY_KEY   —— 有写权限的 deploy key 私钥（不过期）
+
 on:
   schedule:
-    # 每天凌晨 0点（UTC时间）自动执行，等同于北京时间上午 8点
-    - cron: '0 0 * * *'
-  workflow_dispatch: # 允许手动触发同步
+    - cron: '0 0 * * *'   # 每天 UTC 00:00 = 北京时间 08:00
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-sync
+  cancel-in-progress: false
 
 jobs:
   sync:
     runs-on: ubuntu-latest
-    # 关键点：赋予 Actions 写入仓库代码的权限
-    permissions:
-      contents: write
-      
+    timeout-minutes: 25
     steps:
-      - name: Checkout target repo
-        uses: actions/checkout@v4
+      - name: Mirror upstream into fork
+        env:
+          TOKEN: ${{ secrets.SYNC_PAT }}
+          DEPLOY_KEY: ${{ secrets.SYNC_DEPLOY_KEY }}
+          UPSTREAM_REPO: freestylefly/WeChatBridge
+          FORK_REPO: kdxu11/WeChatBridge
+        run: |
+          set -uo pipefail
 
-      - name: Sync Upstream
-        uses: aormsby/Fork-Sync-With-Upstream-Action@v3.4.1
-        with:
-          target_repo_token: ${{ secrets.GITHUB_TOKEN }}
-          upstream_sync_repo: "freestylefly/WeChatBridge"
-          upstream_sync_branch: "main"
-          target_sync_branch: "main"
-          test_mode: false
+          # ---------- 选择凭据 ----------
+          if [ -n "${TOKEN:-}" ]; then
+            UP_URL="https://x-access-token:${TOKEN}@github.com/${UPSTREAM_REPO}.git"
+            FORK_URL="https://x-access-token:${TOKEN}@github.com/${FORK_REPO}.git"
+            echo "凭据：SYNC_PAT"
+          elif [ -n "${DEPLOY_KEY:-}" ]; then
+            mkdir -p ~/.ssh && chmod 700 ~/.ssh
+            printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/id_ed25519
+            chmod 600 ~/.ssh/id_ed25519
+            ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null
+            # deploy key 只对它所属的仓库有效，上游走匿名 HTTPS 读（公共仓库无需凭据）
+            UP_URL="https://github.com/${UPSTREAM_REPO}.git"
+            FORK_URL="git@github.com:${FORK_REPO}.git"
+            echo "凭据：SYNC_DEPLOY_KEY"
+          else
+            echo "::error::未配置凭据。请添加 secrets.SYNC_PAT（Contents + Workflows 均需 Read and write）或 secrets.SYNC_DEPLOY_KEY（有写权限的 deploy key）。GITHUB_TOKEN 无法写入 .github/workflows。"
+            exit 1
+          fi
+
+          WORK="$(mktemp -d)"
+          trap 'rm -rf "$WORK"' EXIT
+
+          # ---------- 1. 克隆 fork ----------
+          echo "== 1/5 克隆 fork（完整历史，合并需要）"
+          git clone --quiet "$FORK_URL" "$WORK/fork" || { echo "::error::克隆 fork 失败，检查凭据是否有效/是否有该仓库权限"; exit 1; }
+          cd "$WORK/fork"
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          # ---------- 2. 抓取上游 ----------
+          echo "== 2/5 抓取上游全部分支与标签"
+          git remote add upstream "$UP_URL"
+          if ! git fetch --quiet --prune --tags upstream '+refs/heads/*:refs/remotes/upstream/*'; then
+            echo "::error::抓取上游失败。若上游已删库（404），本地镜像 D:/vibecoding/workbuddy/2026-09-23-09-19-18/backups/WeChatBridge.git 是唯一完好副本，请立即另行归档。"
+            exit 1
+          fi
+          UP_MAIN="$(git rev-parse upstream/main)"
+          echo "上游 main = ${UP_MAIN:0:12}"
+
+          # 推送失败分类：workflows 权限 vs 其他
+          classify() {
+            if printf '%s' "$1" | grep -q 'without .*workflows.*permission'; then
+              echo "::error::推送被拒：凭据缺少 Workflows 写权限。GITHUB_TOKEN 永远没有该权限；请在 PAT 里勾选 Workflows: Read and write（或改用有写权限的 deploy key）。"
+            else
+              echo "::error::推送失败，原因见上方 git 输出。"
+            fi
+          }
+
+          # ---------- 3. main 合并跟随 ----------
+          echo "== 3/5 合并上游 main 到 fork main"
+          if git merge-base --is-ancestor "$UP_MAIN" HEAD; then
+            echo "main 已包含上游最新提交，无需操作"
+          else
+            if ! MOUT=$(git merge --no-edit --no-ff \
+                  -m "chore: sync upstream main (${UP_MAIN:0:12})" upstream/main 2>&1); then
+              printf '%s\n' "$MOUT"
+              CONFLICTS=$(git diff --name-only --diff-filter=U | tr '\n' ' ')
+              if [ -n "$CONFLICTS" ]; then
+                echo "::error::合并冲突，需人工处理。冲突文件：$CONFLICTS"
+              else
+                echo "::error::合并失败，见上方 git 输出。"
+              fi
+              exit 1
+            fi
+            if ! OUT=$(git push origin HEAD:main 2>&1); then
+              printf '%s\n' "$OUT"
+              classify "$OUT"
+              exit 1
+            fi
+            echo "已合并并推送 main（保留 fork 自己的 sync.yml）"
+          fi
+
+          # ---------- 4. 其余分支与标签 ----------
+          echo "== 4/5 对齐其余分支与标签"
+          ok=0; bad=0; badlist=""
+          for ref in $(git for-each-ref --format='%(refname:short)' refs/remotes/upstream); do
+            b="${ref#upstream/}"
+            [ "$b" = "main" ] && continue
+            if OUT=$(git push --quiet --force origin "refs/remotes/upstream/$b:refs/heads/$b" 2>&1); then
+              ok=$((ok+1))
+            else
+              bad=$((bad+1)); badlist="$badlist $b"
+              printf '%s\n' "$OUT"
+              classify "$OUT"
+            fi
+          done
+          echo "分支：成功 $ok，失败 $bad${badlist:+（$badlist ）}"
+
+          if ! OUT=$(git push --quiet --force --tags origin 2>&1); then
+            printf '%s\n' "$OUT"
+            classify "$OUT"
+          fi
+          echo "标签：共 $(git tag | wc -l) 个"
+
+          # ---------- 5. 清理上游已删分支 ----------
+          echo "== 5/5 清理上游已不存在的分支"
+          for fb in $(git ls-remote --heads origin | sed 's#.*refs/heads/##'); do
+            [ "$fb" = "main" ] && continue
+            if ! git show-ref --verify --quiet "refs/remotes/upstream/$fb"; then
+              git push --quiet origin ":refs/heads/$fb" 2>/dev/null && echo "已删除: $fb" || true
+            fi
+          done
+
+          echo "== 完成（分支失败 $bad 个）"
+          if [ "$bad" -gt 0 ]; then
+            echo "::warning::$bad 个分支未能同步，见上方日志"
+          fi
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### Fork Sync"
+            echo ""
+            echo "- 触发方式：\`${{ github.event_name }}\`"
+            echo "- 运行结果：\`${{ job.status }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
