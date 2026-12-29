@@ -306,7 +306,7 @@ final class ActionRunner {
         }
 
         do {
-            let notes = try KnowledgeDelivery.deliver(
+            let result = try KnowledgeDelivery.deliverWithResult(
                 urls: arrival.urls,
                 vaultPath: vaultPath,
                 subfolder: preferences.obsidianSubfolder,
@@ -315,7 +315,14 @@ final class ActionRunner {
             )
             model.recordDelivery(urls: arrival.urls, action: .obsidian)
             sceneCoordinator.advance(context)
-            await notifier.notify(savedToVault: vaultPath, notes: notes)
+            await notifier.notify(
+                savedToVault: vaultPath,
+                notes: result.notes,
+                missingAttachments: result.missingAttachments
+            )
+            if let warning = DeliveryNotifier.missingAttachmentsSummary(result.missingAttachments) {
+                toast.show(warning, symbol: "exclamationmark.triangle.fill", tone: .warning)
+            }
         } catch {
             fallBack(
                 arrival,
@@ -336,7 +343,7 @@ final class ActionRunner {
         context: SceneCoordinator.Selection
     ) async {
         do {
-            let notes = try KnowledgeDelivery.deliver(
+            let result = try KnowledgeDelivery.deliverWithResult(
                 urls: arrival.urls,
                 folderPath: preferences.folderDeliveryPath,
                 subfolder: preferences.folderDeliverySubfolder,
@@ -349,7 +356,14 @@ final class ActionRunner {
                 fileURLWithPath: preferences.folderDeliveryPath,
                 isDirectory: true
             )
-            await notifier.notify(savedTo: folder.lastPathComponent, revealing: notes)
+            await notifier.notify(
+                savedTo: folder.lastPathComponent,
+                revealing: result.notes,
+                missingAttachments: result.missingAttachments
+            )
+            if let warning = DeliveryNotifier.missingAttachmentsSummary(result.missingAttachments) {
+                toast.show(warning, symbol: "exclamationmark.triangle.fill", tone: .warning)
+            }
         } catch {
             fallBack(
                 arrival,
@@ -416,8 +430,32 @@ final class ActionRunner {
         // path, and let its own tools unpack and inspect the file.
         let doubaoReadsLocalArchive = bundleIdentifier == ShareAction.doubao.targetBundleIdentifier
             && arrival.urls.contains { $0.pathExtension.lowercased() == "zip" }
+        // Codex cannot visually read images packed inside a ZIP archive. When a
+        // merged-forward ZIP contains images, unpack it to a stable working
+        // directory so Codex receives the transcript and image files directly.
+        let isCodexWithArchive = bundleIdentifier == ShareAction.codex.targetBundleIdentifier
+            && arrival.urls.contains { $0.pathExtension.lowercased() == "zip" }
+        let codexDelivery: CodexArchiveDelivery.Result?
+        if isCodexWithArchive {
+            let urls = arrival.urls
+            codexDelivery = await Task.detached(priority: .userInitiated) {
+                CodexArchiveDelivery.prepare(urls: urls)
+            }.value
+        } else {
+            codexDelivery = nil
+        }
+
         let pathOnly = configuredPathOnly || doubaoReadsLocalArchive
-        let promptURLs = doubaoReadsLocalArchive ? doubaoPathAliases(for: arrival.urls) : arrival.urls
+        let namedURLs = namedArchiveAliases(for: arrival.urls, chatName: context.groupName)
+        let deliveryURLs: [URL]
+        if doubaoReadsLocalArchive {
+            deliveryURLs = doubaoPathAliases(for: namedURLs)
+        } else if let codexDelivery, codexDelivery.didExpandArchiveWithImages {
+            deliveryURLs = codexDelivery.urls
+        } else {
+            deliveryURLs = namedURLs
+        }
+
         let agent = AgentID.matching(bundleIdentifier: bundleIdentifier)
         let scenePrompt: String? = context.scene.flatMap { scene -> String? in
             if let agent, !scene.compatibleAgents.contains(agent) {
@@ -432,16 +470,23 @@ final class ActionRunner {
                     : skills.promptContext(agent: agent)
             )
         }
-        let prompt = doubaoReadsLocalArchive
-            ? [
+        let prompt: String?
+        if doubaoReadsLocalArchive {
+            prompt = [
                 L10n.text("请直接读取并解压以下本机文件，使用其中的内容完成场景要求。"),
                 scenePrompt,
             ].compactMap { $0 }.joined(separator: "\n\n")
-            : scenePrompt
+        } else if let codexAddition = codexDelivery?.promptAddition {
+            prompt = [codexAddition, scenePrompt]
+                .compactMap { $0 }
+                .joined(separator: "\n\n")
+        } else {
+            prompt = scenePrompt
+        }
         // The prompt, if 入口 attaches one: a first ⌘V before the files, or
         // folded into the one line a terminal gets. See `PastePlan`.
         let plan = PastePlan.make(
-            urls: promptURLs,
+            urls: deliveryURLs,
             pathOnly: pathOnly,
             prompt: prompt
         )
@@ -466,6 +511,7 @@ final class ActionRunner {
             return
         }
 
+        let requiresInputFocus = !ForwardTargets.terminalBundleIdentifiers.contains(bundleIdentifier)
         do {
             if action == .doubao, !pathOnly {
                 // Doubao accepts pasted text but ignores file URLs on the
@@ -478,7 +524,8 @@ final class ActionRunner {
                     applicationAt: applicationURL,
                     bundleIdentifier: bundleIdentifier,
                     displayName: name,
-                    plan: promptOnly
+                    plan: promptOnly,
+                    requiresInputFocus: requiresInputFocus
                 )
                 try await DoubaoAttachment.attach(urls: arrival.urls)
             } else {
@@ -486,7 +533,8 @@ final class ActionRunner {
                     applicationAt: applicationURL,
                     bundleIdentifier: bundleIdentifier,
                     displayName: name,
-                    plan: plan
+                    plan: plan,
+                    requiresInputFocus: requiresInputFocus
                 )
             }
             model.recordDelivery(
@@ -496,6 +544,9 @@ final class ActionRunner {
             )
             sceneCoordinator.advance(context)
             let missing = missingSkills(for: context.scene, bundleIdentifier: bundleIdentifier)
+            let missingAttachments = context.insights.missingAttachments.isEmpty
+                ? WeChatNativeArchive.missingAttachments(in: arrival.urls)
+                : context.insights.missingAttachments
             if !missing.isEmpty {
                 let names = missing.joined(separator: "、")
                 toast.show(
@@ -506,6 +557,8 @@ final class ActionRunner {
                         self?.openSkills?()
                     }
                 )
+            } else if let warning = DeliveryNotifier.missingAttachmentsSummary(missingAttachments) {
+                toast.show(warning, symbol: "exclamationmark.triangle.fill", tone: .warning)
             }
             // No confirmation: the user is looking at the target app with their
             // files already pasted into it. Telling them it worked is a capsule
@@ -541,6 +594,44 @@ final class ActionRunner {
     private func writePasteboard(_ plan: [PastePayload]) {
         if let payload = PastePlan.manualPayload(plan) {
             FilePasteboard.write(payload)
+        }
+    }
+
+    /// Exposes a generic WeChat archive (`Zip归档.zip`) under `<chatName>.zip`
+    /// without mutating the inbox original, so receiving apps see the chat name.
+    private func namedArchiveAliases(for urls: [URL], chatName: String?) -> [URL] {
+        guard let chatName, !GroupName.canonicalize(chatName).isEmpty else { return urls }
+        let fileManager = FileManager.default
+        let root = fileManager.temporaryDirectory
+            .appendingPathComponent("WeChatBridge-Named", isDirectory: true)
+        try? fileManager.createDirectory(at: root, withIntermediateDirectories: true)
+
+        return urls.enumerated().map { index, url in
+            let targetName = DisplayName.archiveName(for: url.lastPathComponent, chatName: chatName)
+            guard targetName != url.lastPathComponent else { return url }
+
+            let components = url.pathComponents
+            let readyIndex = components.lastIndex(of: "Ready")
+            let batchID = readyIndex.flatMap { i in
+                components.indices.contains(i + 1) ? components[i + 1] : nil
+            } ?? UUID().uuidString
+            let shortID = String(batchID.replacingOccurrences(of: "-", with: "").prefix(8))
+            let bucket = root.appendingPathComponent("\(shortID)-\(index)", isDirectory: true)
+            let alias = bucket.appendingPathComponent(targetName, isDirectory: false)
+            do {
+                try fileManager.createDirectory(at: bucket, withIntermediateDirectories: true)
+                if fileManager.fileExists(atPath: alias.path) {
+                    try fileManager.removeItem(at: alias)
+                }
+                do {
+                    try fileManager.linkItem(at: url, to: alias)
+                } catch {
+                    try fileManager.copyItem(at: url, to: alias)
+                }
+                return alias
+            } catch {
+                return url
+            }
         }
     }
 
@@ -592,5 +683,10 @@ final class ActionRunner {
         // aimed at, and 「未送达」 with no destination is half a record.
         model.recordFailure(message, urls: arrival.urls, targetName: arrival.target?.displayName)
         toast.show(message, symbol: "exclamationmark.triangle.fill", tone: .warning, action: action)
+        if !NSApp.isActive {
+            let notifier = self.notifier
+            let title = L10n.text("转发未自动粘贴")
+            Task { await notifier.notifyFailure(title: title, body: message) }
+        }
     }
 }

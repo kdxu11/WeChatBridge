@@ -13,10 +13,20 @@ public enum DisplayName {
     /// APFS allows almost anything except NUL and `/`, but Finder renders a
     /// stored `:` as `/`, which makes a name look like a path it is not.
     private static let forbidden = CharacterSet(charactersIn: "/:\0")
+    private static let invisibleScalars: Set<UInt32> = [
+        0x00AD, // soft hyphen
+        0x200B, // zero width space
+        0x200C, // zero width non-joiner
+        0x200D, // zero width joiner
+        0x2060, // word joiner
+        0xFEFF, // BOM / zero width no-break space
+    ]
 
     public static func sanitize(_ raw: String?, fallbackExtension: String? = nil) -> String {
-        var name = (raw as NSString?)?.lastPathComponent ?? ""
-        name = String(name.unicodeScalars.map { scalar -> Character in
+        var name = ((raw as NSString?)?.lastPathComponent ?? "")
+            .precomposedStringWithCanonicalMapping
+        name = String(name.unicodeScalars.compactMap { scalar -> Character? in
+            if invisibleScalars.contains(scalar.value) { return nil }
             if forbidden.contains(scalar) { return "-" }
             // Control characters (including newlines a host might smuggle in)
             // have no place in a filename shown in a list.
@@ -47,6 +57,34 @@ public enum DisplayName {
             .map { sanitize(String($0)) }
             .filter { !$0.isEmpty }
         return components.joined(separator: "/")
+    }
+
+    private static let genericArchiveStems: Set<String> = [
+        "zip归档",
+        "zip archive",
+        "archive",
+        "聊天记录",
+    ]
+
+    /// Replaces WeChat's generic archive filename (`Zip归档.zip`, `Zip Archive.zip`,
+    /// etc.) with `<chatName>.zip` when a non-empty chat name is known; keeps
+    /// specific user-named files untouched.
+    public static func archiveName(for originalName: String, chatName: String?) -> String {
+        let sanitizedOriginal = sanitize(originalName)
+        guard (sanitizedOriginal as NSString).pathExtension.lowercased() == "zip" else {
+            return sanitizedOriginal
+        }
+        let stem = (sanitizedOriginal as NSString).deletingPathExtension
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        guard genericArchiveStems.contains(stem),
+              let rawChat = chatName
+        else {
+            return sanitizedOriginal
+        }
+        let canonical = GroupName.canonicalize(rawChat)
+        guard !canonical.isEmpty else { return sanitizedOriginal }
+        return sanitize(canonical, fallbackExtension: "zip")
     }
 
     /// Keeps the extension attached: a 260-character Chinese name truncated

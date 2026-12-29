@@ -166,11 +166,11 @@ final class AppModel: ObservableObject {
         }
 
         // `isFirstSeen` comes from `state.json` having had to be written, so it
-        // is true exactly once in the app's whole lifetime for a given batch —
-        // across relaunches, rescans and second windows. That is what a forward
-        // needs: replaying one hours later would paste into someone else's app.
+        // is true once in the app's lifetime for a given batch. Also check
+        // `hasPendingIntent` so a cold launch after an interrupted startup never
+        // strands an unconsumed `intent.json` on disk.
         var recorded = false
-        for batch in batches where batch.isFirstSeen {
+        for batch in batches where batch.isFirstSeen || batch.hasPendingIntent {
             recorded = announce(batch, reader: reader) || recorded
         }
         if recorded { publish(reader.loadBatches()) }
@@ -205,7 +205,7 @@ final class AppModel: ObservableObject {
                     capturesGroupName: true
                 )
             )
-            return false
+            return true
         case .expired(let intent):
             // Only a paste can go stale. A copy was finished by the extension
             // itself, however long ago — only an older extension build writes
@@ -540,18 +540,38 @@ extension AppModel {
             inboxFailure = L10n.text("请输入群名或聊天人，最多 200 字。")
             return false
         }
-        guard let reader, batch(id: id) != nil,
-              !collectionLedger.collections.contains(where: { $0.status == .delivering && $0.batchIDs.contains(id) }) else { return false }
+        guard let reader else {
+            inboxFailure = L10n.text("收件箱尚未就绪，无法保存群名，请稍后重试。")
+            return false
+        }
+        guard batch(id: id) != nil else {
+            inboxFailure = L10n.text("该批次文件已不存在，无法保存群名。")
+            return false
+        }
+        guard !collectionLedger.collections.contains(where: { $0.status == .delivering && $0.batchIDs.contains(id) }) else {
+            inboxFailure = L10n.text("该组收集正在交付中，暂不能修改群名。")
+            return false
+        }
         var ids = [id]
-        if let collectionID, let group = collection(collectionID) {
-            guard group.batchIDs.contains(id), changeCollections({ try $0.setDefaultChatName(collectionID, name: clean) }) else { return false }
+        if let collectionID {
+            guard let group = collection(collectionID), group.batchIDs.contains(id) else {
+                inboxFailure = L10n.text("当前批次不在该组收集中，无法设为默认群名。")
+                return false
+            }
+            guard changeCollections({ try $0.setDefaultChatName(collectionID, name: clean) }) else {
+                return false
+            }
             ids += group.batchIDs.filter { $0 != id && batchConversation($0) == nil }
         }
         do {
             for batchID in ids { try reader.recordContext(chatName: clean, for: batchID) }
+            inboxFailure = nil
             reload()
             return true
-        } catch { inboxFailure = error.localizedDescription; return false }
+        } catch {
+            inboxFailure = error.localizedDescription
+            return false
+        }
     }
 
     private func assignCollectionSources(_ arrivals: [ReadyBatch]) {
